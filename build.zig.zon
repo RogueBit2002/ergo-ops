@@ -1,0 +1,29 @@
+.{
+    .name = .ergoop,
+    .version = "0.0.0",
+    .fingerprint = 0x3df3c916fd0cf938, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.1",
+  
+    .dependencies = .{
+        .toml = .{
+            .url = "git+https://github.com/sam701/zig-toml?ref=zig-0.17#4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd",
+            .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
+        },
+        .clap = .{
+            .url = "git+https://github.com/Hejsil/zig-clap?ref=0.13.0#16536116d63546662a96e7b8d6111334704206dc",
+            .hash = "clap-0.13.0-oBajB4XpAQDFFwkiIozDJLhwuw9fNbXmKCDt9auWzzWr",
+        },
+        .vaxis = .{
+            .url = "git+https://github.com/rockorager/libvaxis.git#f1fed1a204f6f649cfca331728661f669532521d",
+            .hash = "vaxis-0.6.0-BWNV_ERmEwCQg6lDnKUXL9r2bbaMITn2MyLXVRbwXnY1",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        // For example...
+        //"LICENSE",
+        //"README.md",
+    },
+}
