@@ -1,13 +1,13 @@
 { ... }: {
 	perSystem = { pkgs, lib, config, ... }: {	
-		packages.default = config.packages.ergoop;
-		packages.ergoop = pkgs.callPackage
+		packages.default = config.packages.ergo-ops;
+		packages.ergo-ops = pkgs.callPackage
 			({
 				lib,
 				zig,
 				stdenv,
 			}: stdenv.mkDerivation (finalAttrs: {
-				pname = "ergoop";
+				pname = "ergo-ops";
 				version = "0.0.1";
 
 				src = lib.fileset.toSource {
@@ -33,12 +33,12 @@
   				'';
 
 				meta = {
-					mainProgram = "ergoop";
+					mainProgram = "ergo-ops";
 				};
 			})) { };
 		
 		devShells.default = pkgs.mkShell {
-			inputsFrom = [ config.packages.ergoop ];
+			inputsFrom = [ config.packages.ergo-ops ];
 		};
 	};
 }

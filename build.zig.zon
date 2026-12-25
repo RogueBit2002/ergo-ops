@@ -1,7 +1,7 @@
 .{
-    .name = .ergoop,
-    .version = "0.0.0",
-    .fingerprint = 0x3df3c916fd0cf938, // Changing this has security and trust implications.
+    .name = .ergo_ops,
+    .version = "0.0.1",
+    .fingerprint = 0xbe9ba553fdf83a8c, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
   
     .dependencies = .{

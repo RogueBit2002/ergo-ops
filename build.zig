@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) void {
     const toml_mod = b.dependency("toml", .{ }).module("toml");
     const vaxis_mod = b.dependency("vaxis", .{ }).module("vaxis");
 
-    const mod = b.addModule("ergoop", .{
+    const mod = b.addModule("ergo_ops", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .imports = &.{
@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const exe = b.addExecutable(.{
-        .name = "ergoop",
+        .name = "ergo-ops",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "toml", .module = toml_mod },
                 .{ .name = "clap", .module = clap_mod },
-                .{ .name = "ergoop", .module = mod },
+                .{ .name = "ergo_ops", .module = mod },
             },
         }),
     });
