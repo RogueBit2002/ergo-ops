@@ -1,8 +1,13 @@
 const std = @import("std");
-
 const clap = @import("clap");
-const toml = @import("toml");
-const ergo_ops = @import("ergo_ops");
+//const toml = @import("toml");
+
+const ergo_ops = @import("ergo-ops");
+
+pub const std_options: std.Options = .{
+    .log_level = .err,
+};
+
 
 pub fn main(init: std.process.Init) !void {
 

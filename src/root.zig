@@ -78,9 +78,9 @@ pub fn query(comptime T: type, allocator: std.mem.Allocator, io: std.Io, environ
     try writer.flush();
     
     try vx.queryTerminal(writer, .fromSeconds(1));
-
-    var prompt: Prompt = .init(allocator);
-    defer prompt.deinit();
+    
+    try loop.installResizeHandler();
+    defer loop.uninstallResizeHandler();
 
     var model: Model(T) = .{
         .prompt = .init(allocator),
