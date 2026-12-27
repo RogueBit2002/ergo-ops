@@ -6,17 +6,17 @@ const StatusBar = @import("widgets/status_bar.zig");
 
 pub fn Operation(comptime T: type) type {
     return struct {
-        handle: T,
+        userdata: T = if(T == void) .{} else undefined,
         sequence: []const u8,
         description: ?[]const u8 = null,
         argument: ArgumentRequirement = .none
-
     };
 }
 
 pub fn Result(comptime T: type) type {
     return struct {
-        handle: T,
+        userdata: T,
+        index: usize,
         argument: ?[]const u8 = null,
 
         pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
@@ -34,9 +34,11 @@ pub const ArgumentRequirement = enum {
 fn Model(comptime T: type) type {
     return struct {
         state: State(T),
-        prompt: Prompt,
-        status_bar: StatusBar,
+        text_input: vaxis.widgets.TextInput,
         operations: []const Operation(T),
+        matches: []usize,
+        match_count: usize,
+        selection: usize
     };
 }
 
@@ -104,17 +106,20 @@ pub fn query(comptime T: type,
     defer loop.uninstallResizeHandler();
 
     var model: Model(T) = .{
-        .prompt = .init(allocator),
-        .status_bar = .{ },
+        .text_input = .init(allocator),
         .state = .operation,
         .operations = ops,
+        .matches = try allocator.alloc(usize, ops.len),
+        .match_count = 0,
+        .selection = 0,
     };
 
-    defer model.prompt.deinit();
+    defer model.text_input.deinit();
+    defer allocator.free(model.matches);
 
     while(true) {
         const event = try loop.tryEvent();
-        if(event == null) continue;
+        if(event == null) continue; // Without new events it's not worth redrawing
        
         const os = model.state;
         switch(event.?) {
@@ -129,15 +134,36 @@ pub fn query(comptime T: type,
         if(@as(std.meta.Tag(State(T)), model.state) != @as(std.meta.Tag(State(T)), os)) {
             switch(model.state) {
                 .operation => {
-                    model.prompt.clear();
-                    model.prompt.mode = .oneshot;
+                    model.text_input.clearAndFree();
                 },
                 .argument => {
-                    model.prompt.clear();
-                    model.prompt.mode = .free;
+                    model.text_input.clearAndFree();
                 },
                 .exit => |v| return v
             }
+        }
+
+        switch(model.state) {
+            .operation => blk: {
+                if(model.text_input.buf.realLength() == 0) {
+                    model.match_count = model.matches.len;
+                    for(0..model.match_count) |i| model.matches[i] = i;
+                    break :blk;
+                }
+
+                var count: usize = 0;
+                for(model.operations, 0..) |op, i| {
+                    if(!std.mem.startsWith(u8, op.sequence, model.text_input.buf.firstHalf()))
+                        continue;
+
+                    model.matches[count] = i;
+                    count += 1;
+                }
+
+                model.match_count = count;
+
+            },
+            else => { }
         }
 
         const win = vx.window();
@@ -157,80 +183,68 @@ pub fn query(comptime T: type,
 fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T), event: common.Event) !State(T) {
     _ = allocator;
     switch(event) {
-        .key_press => |key| {
+        .key_press => |key| press: {
             if(key.matches(vaxis.Key.escape, .{ }))
                 if(model.state == .operation)
                     return .{ .exit = null }
                 else return .operation;
 
-            if(model.state == .argument and key.matches(vaxis.Key.enter, .{ })) {
-                const op = model.operations[model.state.argument];
-
-                if(op.argument == .optional)
-                    return .{
-                        .exit = .{
-                            .handle = op.handle,
-                            .argument = if(model.prompt.length() > 0) try model.prompt.toOwnedSlice() else null
-                        }
-                    };
-
-                if(model.prompt.length() > 0)
-                    return .{ .exit = .{
-                        .handle = op.handle,
-                        .argument = try model.prompt.toOwnedSlice()
-                    }
-                };
-            }
-            try model.prompt.handleEvent(event);
-
             switch(model.state) {
                 .operation => {
+
+                    try handleTextEvent(&model.text_input, event, true);
+
+
+                    const buffer = model.text_input.buf.firstHalf();
+
                     for(model.operations, 0..) |*operation, i| {
-                        if(!model.prompt.eql(operation.sequence))
+
+                        if(!std.mem.eql(u8, buffer, operation.sequence))
                             continue;
 
                         if(operation.argument == .none)
-                            return .{ .exit = .{ .handle = operation.handle, .argument = null }};
+                            return .{ .exit = .{ .userdata = operation.userdata, .index = i, .argument = null }};
 
                         return .{ .argument = i };
                     }
                 },
-                else => { },
+                .argument => |index| {
+                    if(!key.matches(vaxis.Key.enter, .{ })) {
+                        try handleTextEvent(&model.text_input, event, false);
+                        break: press;
+                    }
+                    const op = model.operations[index];
+
+                    if(op.argument == .optional) 
+                        return .{
+                            .exit = .{
+                                .index = index,
+                                .userdata = op.userdata,
+                                .argument = if(model.text_input.buf.realLength() > 0) try model.text_input.toOwnedSlice() else null
+                            }
+                        };
+
+                    if(model.text_input.buf.realLength() > 0)
+                        return .{
+                            .exit = .{
+                                .index = index,
+                                .userdata = op.userdata,
+                                .argument = try model.text_input.toOwnedSlice()
+                            }
+                        };
+                },
+                else => unreachable
             }
         },
-        .paste => try model.prompt.handleEvent(event),
+        .paste => try handleTextEvent(&model.text_input, event, model.state == .operation),
         else => { },
     }
 
-    // Calculate recommendations
-    if(model.state == .operation) {
-    }
-    
     return model.state;
 }
 
 fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
     
-    model.status_bar.state = switch(model.state) {
-        //156
-        .operation => .{ .text = "OPERATION", .style = .{ .bg = .{ .index = 117 }, .fg = .{ .index = 0 } } },
-        .argument => |index| .{ 
-            .text = if(model.operations[index].argument == .optional) "ARGUMENT (OPT)" else "ARGUMENT",
-            .style = .{ .bg = .{ .index = 204 }, .fg = .{ .index = 0 } } },
-        else => unreachable,
-    };
-
-    model.status_bar.context = blk: switch(model.state) {
-        .argument => |index| {
-            const op = model.operations[index];
-            if(op.description) |desc|
-                break :blk &.{ .{ .text = op.sequence }, .{ .text = desc } };
-
-            break :blk &.{ .{ .text = op.sequence }};
-        },        .operation => &.{ },
-        else => unreachable
-    };
-
     const title_window = window.child(.{
         .height = 1,
         .width = window.width,
@@ -247,6 +261,7 @@ fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
         .width = window.width,
         .y_off = window.height -| 2,
     });
+
     const prompt_window = window.child(.{
         .height = 1,
         .width = window.width,
@@ -280,15 +295,46 @@ fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
 
     }
     
+    {
+        for(0..model.match_count) |i| {
+            const op = model.operations[model.matches[i]];
+            _ = context_window.print(&.{
+                .{ .text = op.sequence },
+            }, .{ .row_offset = @intCast(i) });
+
+        }
+    }
     
 
-    _ = context_window.print(&.{
-        .{ .text = "context" },
-    }, .{ .col_offset = 1 });
-
-
     drawStatusNvim(T, model, status_window);
-    model.prompt.draw(prompt_window); 
+    drawAioPrompt(T, model, prompt_window);
+
+    //const style: vaxis.Style = switch(model.state) {
+    //    else => .{ },
+    //    .operation => blk: {
+    //        var valid: bool = model.text_input.buf.realLength() == 0;
+    //        for(model.operations) |op| {
+    //            if(!std.mem.startsWith(u8, op.sequence, model.text_input.buf.firstHalf()))
+    //                continue;
+//
+//                valid = true;
+//                break;
+//            }
+//
+//            break :blk if(valid) .{ } else .{
+//                .ul = .{ .index = 1 },
+//                .ul_style = .curly,
+//            };
+//        }
+//    };
+
+//    {
+//    const prefix = " ? "; //"  "; //" \u{f105} ";
+//    _ = prompt_window.print(&.{
+//        .{ .text = prefix }
+//    }, .{ });
+//    model.text_input.drawWithStyle(prompt_window.child(.{ .width = prompt_window.width -| 3, .x_off = 3 }), style);
+//    }
 }
 
 
@@ -349,8 +395,7 @@ fn drawStatusNvim(comptime T: type, model: *Model(T), window: vaxis.Window) void
         }
 }
 
-
-fn filterKey(key: vaxis.Key, oneshot: bool) bool {
+fn handleTextEvent(text_input: *vaxis.widgets.TextInput, event: common.Event, oneshot: bool) !void {
     const bad_modifiers: vaxis.Key.Modifiers = .{
         .alt = true,
         .ctrl = true,
@@ -358,11 +403,167 @@ fn filterKey(key: vaxis.Key, oneshot: bool) bool {
         .hyper = true,
         .meta = true, 
     };
+
+    switch(event) {
+        .key_press => |key| {
+            if(key.matches(vaxis.Key.backspace, .{ .ctrl = true })
+                or (oneshot and key.matches(vaxis.Key.backspace, .{ }))) {
+                text_input.clearAndFree();
+                return;
+            }
+
+            if(@backingInt(key.mods) & @backingInt(bad_modifiers) > 0)
+                return;
+            
+            if(oneshot and key.text == null)
+                return;
+
+            try text_input.update(.{ .key_press = key });
+        },
+        .paste => |text| if (!oneshot) try text_input.insertSliceAtCursor(text),
+        else => { }
+    }
+}
+
+
+fn drawAioPrompt(comptime T: type, model: *Model(T), window: vaxis.Window) void {
+    const prefix = switch(model.state) {
+        .operation => " \u{f105} ",
+        .argument => |index| if(model.operations[index].argument == .optional) " ~ " else " \u{f105} ",
+        else => unreachable
+    };
+
+    const main_color: vaxis.Color = switch(model.state) {
+        .operation => .{ .index = 117 },
+        .argument => .{ .index = 204 },
+        else => unreachable
+    };
     
-    if(@backingInt(key.modifiers) & & @backingInt(bad_modifiers))
-        return false;
+    const prefix_length = blk: {
+        var counter: u16 = 0;
+        var iter = vaxis.unicode.graphemeIterator(prefix);
+        while (iter.next()) |_| : (counter += 1) { }
+        break :blk counter;
+    };
 
-    if(oneshot and key.text == null) return false;
+    const prefix_win = window.child(.{
+        .width = prefix_length,
+    });
 
-    return true;
+    const context_win = window.child(.{
+        .width = window.width / 4,
+        .x_off = window.width - (window.width / 4)
+    });
+    const input_win = window.child(.{
+        .width = window.width -| prefix_length -| (window.width / 4),
+        .x_off = prefix_length
+    });
+
+    
+
+    _ = prefix_win.print(&.{
+        .{ .text = prefix, .style = .{ .fg = main_color } }
+    }, .{ });
+
+    if(model.text_input.buf.realLength() == 0) {
+        const placeholder = switch(model.state) {
+            .operation => "...",
+            .argument => |index| if(model.operations[index].argument == .optional) "optional argument" else "argument",
+            else => unreachable
+        };
+
+        _ = input_win.print(&.{
+            .{ .text = placeholder, .style = .{ .fg = .{ .index = 242 } } }
+        }, .{ });
+
+        input_win.showCursor(0, 0);
+    } else {
+        const style: vaxis.Style = switch(model.state) {
+            else => .{ },
+            .operation => blk: {
+                var valid: bool = model.text_input.buf.realLength() == 0;
+                for(model.operations) |op| {
+                if(!std.mem.startsWith(u8, op.sequence, model.text_input.buf.firstHalf()))
+                        continue;
+
+                    valid = true;
+                    break;
+                }
+
+                break :blk if(valid) .{ } else .{
+                    .ul = .{ .index = 1 },
+                    .ul_style = .curly,
+                };
+            }
+        };
+
+        model.text_input.drawWithStyle(input_win, style);
+    }
+
+    switch(model.state) {
+        .operation => {
+            var offset: u16 = 0;
+            for(0..model.match_count) |i| {
+                const op = model.operations[model.matches[i]];
+
+                const style: vaxis.Style = .{
+                    //.ul = .{ .index = 11 },
+                    //.ul_style = .single
+                    .fg = .{ .index = 242 }
+                };
+
+                const r = context_win.print(&.{
+                    .{ .text = op.sequence, .style = style }
+                }, .{ .col_offset = offset, .wrap = .none });
+                offset = r.col + 1;
+            }
+        },
+        .argument => |index| blk: {
+
+            const style: vaxis.Style = .{
+                    //.ul = .{ .index = 11 },
+                    //.ul_style = .single
+                    .fg = .{ .index = 242 }
+                };
+
+            const op = model.operations[index];
+            const r = context_win.print(&.{
+                //.{ .text = "\u{f4b5} " },
+                .{ .text = op.sequence, .style = style }
+            }, .{ });
+
+            if(op.description == null)
+                break :blk;
+        
+            const offset = r.col + 3; // space + dot + space
+            
+
+            const remaining_width = context_win.width -| offset;
+            if(remaining_width == 0)
+                break :blk;
+
+            const description_length = cnt: {
+                var counter: u16 = 0;
+                var iter = vaxis.unicode.graphemeIterator(op.description.?);
+                while (iter.next()) |_| : (counter += 1) { }
+                break :cnt counter;
+            };
+       
+            if(description_length <= remaining_width)
+                _ = context_win.print(&.{
+                    .{ .text = "\u{2022} ", .style = style },
+                    .{ .text = op.description.?, .style = style}
+                }, .{ .col_offset = offset - 2 })
+            else if(remaining_width >= 3) {
+                _ = context_win.print(&.{
+                    .{ .text = op.description.?, .style = style }
+                }, .{ .col_offset = offset });
+                _ = context_win.print(&.{
+                    .{ .text = "\u{2022} ", .style = style, },
+                    .{ .text = "..", .style = style }
+                }, .{ .col_offset = offset - 2 + remaining_width - 2});
+            }
+        },
+        else => { }
+    }
 }
