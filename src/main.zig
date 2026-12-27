@@ -15,8 +15,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     const result = try ergo_ops.query(u64, allocator, io, init.environ_map, &.{
-        .{ .handle = 0, .sequence = "app", .description = "Run fsel/open app through fsel", .argument = .optional },
-        .{ .handle = 1, .sequence = "gg", .argument = .required },
+        .{ .handle = 0, .sequence = "app", .description = "Run fsel", .argument = .optional },
+        .{ .handle = 1, .sequence = "gg", .description = "Web search", .argument = .required },
         .{ .handle = 2, .sequence = "c" }
     });
 

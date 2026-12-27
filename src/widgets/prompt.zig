@@ -16,7 +16,7 @@ pub fn init(allocator: std.mem.Allocator) @This() {
     return .{
         .text_input = .init(allocator),
         .mode = .oneshot,
-        .prefix = " >> ",
+        .prefix = " > ",
     };
 }
 

@@ -58,11 +58,10 @@ pub fn query(comptime T: type,
     errdefer list.deinit(allocator);
     
     for(operations) |op| {
-        if(std.mem.containsAtLeastScalar(u8, op.sequence, '/', 1)) {
-            std.log.warn("Operation with sequence {s} contains reserved character '/'; Skipping...", .{ op.sequence });
-            continue;
-        }
-
+        //if(std.mem.containsAtLeastScalar(u8, op.sequence, '/', 1)) {
+        //    std.log.warn("Operation with sequence {s} contains reserved character '/'; Skipping...", .{ op.sequence });
+        //    continue;
+        //}
         try list.append(allocator, op);
     }
 
@@ -163,6 +162,7 @@ fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T),
                 if(model.state == .operation)
                     return .{ .exit = null }
                 else return .operation;
+
             if(model.state == .argument and key.matches(vaxis.Key.enter, .{ })) {
                 const op = model.operations[model.state.argument];
 
@@ -232,12 +232,8 @@ fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
     };
 
     const title_window = window.child(.{
-        .height = 2,
+        .height = 1,
         .width = window.width,
-        .border = .{
-            .glyphs = .single_square,
-            .where = .bottom,
-        }
     });
  
     const context_window = window.child(.{
@@ -257,17 +253,116 @@ fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
         .y_off = window.height -| 1,
     });
     
-     
-    _ = title_window.print(&.{
-        .{ .text = "ergo-ops" },
-    }, .{ .col_offset = 1 });
+    {
+        const title = "ergo-ops";
+        const subtitle = "demo";
+        
+        const style_a: vaxis.Style = .{
+            .bg = .{ .index = 239 },
+            .fg = .default,
+            .bold = true
+        };
 
+        const style_b: vaxis.Style = .{
+            .bg = .{ .index = 236 },
+            .fg = .default
+        };
+
+        _ = title_window.fill(.{ .style = style_b });
+        _ = title_window.print(&.{
+            .{ .text = " ", .style = style_a},
+            .{ .text = title, .style = style_a },
+            .{ .text = " ", .style = style_a},
+            .{ .text = "\u{E0B0}", .style = .{ .fg = style_a.bg, .bg = style_b.bg } },
+            .{ .text = " ", .style = style_b },
+            .{ .text = subtitle, .style = style_b }
+        }, .{ });
+
+    }
+    
+    
 
     _ = context_window.print(&.{
         .{ .text = "context" },
     }, .{ .col_offset = 1 });
 
 
-    model.status_bar.draw(status_window);
+    drawStatusNvim(T, model, status_window);
     model.prompt.draw(prompt_window); 
+}
+
+
+fn drawStatusNvim(comptime T: type, model: *Model(T), window: vaxis.Window) void {
+        const state_label = switch(model.state) {
+            .operation => "OPERATION",
+            .argument => |index| if(model.operations[index].argument == .optional) "ARGUMENT (OPT)" else "ARGUMENT",
+            else => unreachable,
+        };
+        
+        const style_a: vaxis.Style = switch(model.state) {
+            .operation => .{
+                .bg = .{ .index = 117 },
+                .fg = .{ .index = 0 },
+            },
+            .argument => .{
+                .bg = .{ .index = 204 },
+                .fg = .{ .index = 0 }
+            },
+            else => .{ }
+        };
+
+        const style_b: vaxis.Style = .{
+            .bg = .{ .index = 239 },
+            .fg = .default,
+            .bold = true
+        };
+
+        const style_c: vaxis.Style = .{
+            .bg = .{ .index = 236 },
+            .fg = .default
+        };
+
+        _ = window.fill(.{ .style = style_c });
+        const r = window.print(&.{
+            .{ .text = " ", .style = style_a},
+            .{ .text = state_label, .style = style_a },
+            .{ .text = " ", .style = style_a},
+            .{ .text = "\u{E0B0}", .style = if(model.state == .operation) .{ .fg = style_a.bg, .bg = style_c.bg } else .{ .fg = style_a.bg, .bg = style_b.bg }},
+            //.{ .text = " ", .style = style_b },
+            //.{ .text = subtitle, .style = style_b }
+        }, .{ });
+
+        if(model.state == .argument) {
+            const op = model.operations[model.state.argument];
+
+            _ = window.print(&.{
+                .{ .text  = " ", .style = style_b },
+                .{ .text = "\u{f4b5}", .style = style_b },
+                .{ .text  = " ", .style = style_b },
+                .{ .text = op.sequence, .style = style_b },
+                .{ .text = " ", .style = style_b },
+                .{ .text = "\u{E0B0}", .style = .{ .fg = style_b.bg, .bg = style_c.bg } },
+                .{ .text = " ", .style = style_c },
+                .{ .text = if (op.description) |d| d else "", .style = style_c}
+            }, .{ .col_offset = r.col });
+
+        }
+}
+
+
+fn filterKey(key: vaxis.Key, oneshot: bool) bool {
+    const bad_modifiers: vaxis.Key.Modifiers = .{
+        .alt = true,
+        .ctrl = true,
+        .super = true,
+        .hyper = true,
+        .meta = true, 
+    };
+    
+    if(@backingInt(key.modifiers) & & @backingInt(bad_modifiers))
+        return false;
+
+    if(oneshot and key.text == null) return false;
+
+    return true;
 }
