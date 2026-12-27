@@ -2,6 +2,7 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const common = @import("common.zig");
 const Prompt = @import("widgets/prompt.zig");
+const StatusBar = @import("widgets/status_bar.zig");
 
 pub fn Operation(comptime T: type) type {
     return struct {
@@ -30,7 +31,28 @@ pub const ArgumentRequirement = enum {
     required
 };
 
-pub fn query(comptime T: type, allocator: std.mem.Allocator, io: std.Io, environ_map: *std.process.Environ.Map, operations: []const Operation(T)) !?Result(T) {
+fn Model(comptime T: type) type {
+    return struct {
+        state: State(T),
+        prompt: Prompt,
+        status_bar: StatusBar,
+        operations: []const Operation(T),
+    };
+}
+
+fn State(comptime T: type) type {
+    return union(enum) {
+        operation,
+        argument: usize,
+        exit: ?Result(T),
+    };
+}
+
+pub fn query(comptime T: type,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *std.process.Environ.Map,
+    operations: []const Operation(T)) !?Result(T) {
 
     var list: std.ArrayList(Operation(T)) = .empty;
     errdefer list.deinit(allocator);
@@ -73,7 +95,7 @@ pub fn query(comptime T: type, allocator: std.mem.Allocator, io: std.Io, environ
 
     try vx.enterAltScreen(writer);
 
-    try vx.setMouseMode(writer, false);
+    try vx.setMouseMode(writer, true);
 
     try writer.flush();
     
@@ -84,7 +106,7 @@ pub fn query(comptime T: type, allocator: std.mem.Allocator, io: std.Io, environ
 
     var model: Model(T) = .{
         .prompt = .init(allocator),
-        .title = "ergo-ops",
+        .status_bar = .{ },
         .state = .operation,
         .operations = ops,
     };
@@ -101,7 +123,7 @@ pub fn query(comptime T: type, allocator: std.mem.Allocator, io: std.Io, environ
             else => {
                 defer if(event.? == .paste) vx.pasteAllocator().?.free(event.?.paste);
 
-                model.state = try handleEvent(T, allocator, &vx, &model, event.?);
+                model.state = try handleEvent(T, allocator, &model, event.?);
             }
         }
 
@@ -133,8 +155,7 @@ pub fn query(comptime T: type, allocator: std.mem.Allocator, io: std.Io, environ
 }
 
 
-fn handleEvent(comptime T: type, allocator: std.mem.Allocator, vx: *vaxis.Vaxis, model: *Model(T), event: common.Event) !State(T) {
-    _ = vx;
+fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T), event: common.Event) !State(T) {
     _ = allocator;
     switch(event) {
         .key_press => |key| {
@@ -180,11 +201,35 @@ fn handleEvent(comptime T: type, allocator: std.mem.Allocator, vx: *vaxis.Vaxis,
         .paste => try model.prompt.handleEvent(event),
         else => { },
     }
+
+    // Calculate recommendations
+    if(model.state == .operation) {
+    }
     
     return model.state;
 }
 
 fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
+    
+    model.status_bar.state = switch(model.state) {
+        //156
+        .operation => .{ .text = "OPERATION", .style = .{ .bg = .{ .index = 117 }, .fg = .{ .index = 0 } } },
+        .argument => |index| .{ 
+            .text = if(model.operations[index].argument == .optional) "ARGUMENT (OPT)" else "ARGUMENT",
+            .style = .{ .bg = .{ .index = 204 }, .fg = .{ .index = 0 } } },
+        else => unreachable,
+    };
+
+    model.status_bar.context = blk: switch(model.state) {
+        .argument => |index| {
+            const op = model.operations[index];
+            if(op.description) |desc|
+                break :blk &.{ .{ .text = op.sequence }, .{ .text = desc } };
+
+            break :blk &.{ .{ .text = op.sequence }};
+        },        .operation => &.{ },
+        else => unreachable
+    };
 
     const title_window = window.child(.{
         .height = 2,
@@ -201,15 +246,20 @@ fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
         .y_off = 2,
     });
 
-    const prompt_window = window.child(.{
-        .height = 2,
+    const status_window = window.child(.{
+        .height = 1,
         .width = window.width,
         .y_off = window.height -| 2,
+    });
+    const prompt_window = window.child(.{
+        .height = 1,
+        .width = window.width,
+        .y_off = window.height -| 1,
     });
     
      
     _ = title_window.print(&.{
-        .{ .text = model.title },
+        .{ .text = "ergo-ops" },
     }, .{ .col_offset = 1 });
 
 
@@ -217,36 +267,7 @@ fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
         .{ .text = "context" },
     }, .{ .col_offset = 1 });
 
-    model.prompt.draw(prompt_window.child(.{ .y_off = 0, .height = 2, .border = .{ .where = .top, .glyphs = .single_square }})); 
-    
-    const status: []const vaxis.Segment = switch(model.state) {
-        .operation => &.{ .{ .text = "[operation]"} },
-        .argument => |index| blk: {
-            const op = model.operations[index];
 
-            if(op.argument == .optional)
-                break :blk &.{ .{ .text = "[argument (optional)]" } };
-            break :blk &.{ .{ .text = "[argument]" } };
-        },
-        else => &.{}
-    };
-    _ = prompt_window.print(status, .{ .col_offset = 1 });
-
-}
-
-fn Model(comptime T: type) type {
-    return struct {
-        state: State(T),
-        title: []const u8,
-        prompt: Prompt,
-        operations: []const Operation(T),
-    };
-}
-
-fn State(comptime T: type) type {
-    return union(enum) {
-        operation,
-        argument: usize,
-        exit: ?Result(T),
-    };
+    model.status_bar.draw(status_window);
+    model.prompt.draw(prompt_window); 
 }
