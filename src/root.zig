@@ -38,7 +38,9 @@ fn Model(comptime T: type) type {
         operations: []const Operation(T),
         matches: []usize,
         match_count: usize,
-        selection: usize
+        selection: usize,
+        title: ?[]const u8,
+        subtitle: ?[]const u8,
     };
 }
 
@@ -112,6 +114,8 @@ pub fn query(comptime T: type,
         .matches = try allocator.alloc(usize, ops.len),
         .match_count = 0,
         .selection = 0,
+        .title = "ergo-ops",
+        .subtitle = "demo"
     };
 
     defer model.text_input.deinit();
@@ -245,154 +249,20 @@ fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T),
 
 fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
     
-    const title_window = window.child(.{
+    const header_window = window.child(.{
         .height = 1,
         .width = window.width,
     });
  
-    const context_window = window.child(.{
-        .height = window.height -| 4,
-        .width = window.width,
-        .y_off = 2,
-    });
-
-    const status_window = window.child(.{
-        .height = 1,
-        .width = window.width,
-        .y_off = window.height -| 2,
-    });
-
     const prompt_window = window.child(.{
         .height = 1,
         .width = window.width,
-        .y_off = window.height -| 1,
+        .y_off = 1,
     });
+
     
-    {
-        const title = "ergo-ops";
-        const subtitle = "demo";
-        
-        const style_a: vaxis.Style = .{
-            .bg = .{ .index = 239 },
-            .fg = .default,
-            .bold = true
-        };
-
-        const style_b: vaxis.Style = .{
-            .bg = .{ .index = 236 },
-            .fg = .default
-        };
-
-        _ = title_window.fill(.{ .style = style_b });
-        _ = title_window.print(&.{
-            .{ .text = " ", .style = style_a},
-            .{ .text = title, .style = style_a },
-            .{ .text = " ", .style = style_a},
-            .{ .text = "\u{E0B0}", .style = .{ .fg = style_a.bg, .bg = style_b.bg } },
-            .{ .text = " ", .style = style_b },
-            .{ .text = subtitle, .style = style_b }
-        }, .{ });
-
-    }
-    
-    {
-        for(0..model.match_count) |i| {
-            const op = model.operations[model.matches[i]];
-            _ = context_window.print(&.{
-                .{ .text = op.sequence },
-            }, .{ .row_offset = @intCast(i) });
-
-        }
-    }
-    
-
-    drawStatusNvim(T, model, status_window);
+    drawHeader(T, model, header_window);
     drawAioPrompt(T, model, prompt_window);
-
-    //const style: vaxis.Style = switch(model.state) {
-    //    else => .{ },
-    //    .operation => blk: {
-    //        var valid: bool = model.text_input.buf.realLength() == 0;
-    //        for(model.operations) |op| {
-    //            if(!std.mem.startsWith(u8, op.sequence, model.text_input.buf.firstHalf()))
-    //                continue;
-//
-//                valid = true;
-//                break;
-//            }
-//
-//            break :blk if(valid) .{ } else .{
-//                .ul = .{ .index = 1 },
-//                .ul_style = .curly,
-//            };
-//        }
-//    };
-
-//    {
-//    const prefix = " ? "; //"  "; //" \u{f105} ";
-//    _ = prompt_window.print(&.{
-//        .{ .text = prefix }
-//    }, .{ });
-//    model.text_input.drawWithStyle(prompt_window.child(.{ .width = prompt_window.width -| 3, .x_off = 3 }), style);
-//    }
-}
-
-
-fn drawStatusNvim(comptime T: type, model: *Model(T), window: vaxis.Window) void {
-        const state_label = switch(model.state) {
-            .operation => "OPERATION",
-            .argument => |index| if(model.operations[index].argument == .optional) "ARGUMENT (OPT)" else "ARGUMENT",
-            else => unreachable,
-        };
-        
-        const style_a: vaxis.Style = switch(model.state) {
-            .operation => .{
-                .bg = .{ .index = 117 },
-                .fg = .{ .index = 0 },
-            },
-            .argument => .{
-                .bg = .{ .index = 204 },
-                .fg = .{ .index = 0 }
-            },
-            else => .{ }
-        };
-
-        const style_b: vaxis.Style = .{
-            .bg = .{ .index = 239 },
-            .fg = .default,
-            .bold = true
-        };
-
-        const style_c: vaxis.Style = .{
-            .bg = .{ .index = 236 },
-            .fg = .default
-        };
-
-        _ = window.fill(.{ .style = style_c });
-        const r = window.print(&.{
-            .{ .text = " ", .style = style_a},
-            .{ .text = state_label, .style = style_a },
-            .{ .text = " ", .style = style_a},
-            .{ .text = "\u{E0B0}", .style = if(model.state == .operation) .{ .fg = style_a.bg, .bg = style_c.bg } else .{ .fg = style_a.bg, .bg = style_b.bg }},
-            //.{ .text = " ", .style = style_b },
-            //.{ .text = subtitle, .style = style_b }
-        }, .{ });
-
-        if(model.state == .argument) {
-            const op = model.operations[model.state.argument];
-
-            _ = window.print(&.{
-                .{ .text  = " ", .style = style_b },
-                .{ .text = "\u{f4b5}", .style = style_b },
-                .{ .text  = " ", .style = style_b },
-                .{ .text = op.sequence, .style = style_b },
-                .{ .text = " ", .style = style_b },
-                .{ .text = "\u{E0B0}", .style = .{ .fg = style_b.bg, .bg = style_c.bg } },
-                .{ .text = " ", .style = style_c },
-                .{ .text = if (op.description) |d| d else "", .style = style_c}
-            }, .{ .col_offset = r.col });
-
-        }
 }
 
 fn handleTextEvent(text_input: *vaxis.widgets.TextInput, event: common.Event, oneshot: bool) !void {
@@ -425,6 +295,32 @@ fn handleTextEvent(text_input: *vaxis.widgets.TextInput, event: common.Event, on
     }
 }
 
+fn drawHeader(comptime T: type, model: *Model(T), window: vaxis.Window) void {
+    const style: vaxis.Style = .{
+                    //.ul = .{ .index = 11 },
+                    //.ul_style = .single
+                    .fg = .{ .index = 242 }
+                };
+
+
+    const cell: vaxis.Cell = .{ .char = .{ .grapheme = "─", .width = 1 }, .style = style };
+    window.fill(cell);
+
+    if(model.title == null) return;
+
+    const r = window.print(&.{
+        .{ .text = " ", },
+        .{ .text = model.title.? },
+    }, .{ });
+
+    if(model.subtitle == null) return;
+    
+    _ = window.print(&.{
+        .{ .text = " \u{2022} ", .style = style },
+        .{ .text = model.subtitle.? },
+        .{ .text = " ", }
+    }, .{ .col_offset = r.col});
+}
 
 fn drawAioPrompt(comptime T: type, model: *Model(T), window: vaxis.Window) void {
     const prefix = switch(model.state) {
