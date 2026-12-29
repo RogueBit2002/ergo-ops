@@ -7,13 +7,12 @@ pub fn build(b: *std.Build) void {
 
     const clap_mod = b.dependency("clap", .{ }).module("clap");
     const toml_mod = b.dependency("toml", .{ }).module("toml");
-    const vaxis_mod = b.dependency("vaxis", .{ }).module("vaxis");
-
+    const mibu_mod = b.dependency("mibu", .{ }).module("mibu");
     const mod = b.addModule("ergo-ops", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .imports = &.{
-            .{ .name = "vaxis", .module = vaxis_mod },
+            .{ .name = "mibu", .module = mibu_mod },
         }
     });
 
@@ -27,6 +26,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "toml", .module = toml_mod },
                 .{ .name = "clap", .module = clap_mod },
                 .{ .name = "ergo-ops", .module = mod },
+                .{ .name = "mibu", .module = mibu_mod },
             },
         }),
     });

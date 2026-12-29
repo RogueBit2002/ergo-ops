@@ -1,8 +1,12 @@
 const std = @import("std");
-const vaxis = @import("vaxis");
-const common = @import("common.zig");
-const Prompt = @import("widgets/prompt.zig");
-const StatusBar = @import("widgets/status_bar.zig");
+const Io = std.Io;
+const builtin = @import("builtin");
+
+const mibu = @import("mibu");
+
+const log = std.log.scoped(.ergo_ops);
+
+const GapBuffer = @import("gap-buffer.zig");
 
 pub fn Operation(comptime T: type) type {
     return struct {
@@ -34,13 +38,14 @@ pub const ArgumentRequirement = enum {
 fn Model(comptime T: type) type {
     return struct {
         state: State(T),
-        text_input: vaxis.widgets.TextInput,
         operations: []const Operation(T),
+        buffer: GapBuffer,
         matches: []usize,
         match_count: usize,
         selection: usize,
+        pasting: bool,
         title: ?[]const u8,
-        subtitle: ?[]const u8,
+        context: ?[]const u8,
     };
 }
 
@@ -55,128 +60,110 @@ fn State(comptime T: type) type {
 pub fn query(comptime T: type,
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ_map: *std.process.Environ.Map,
     operations: []const Operation(T)) !?Result(T) {
 
-    var list: std.ArrayList(Operation(T)) = .empty;
-    errdefer list.deinit(allocator);
-    
-    for(operations) |op| {
-        //if(std.mem.containsAtLeastScalar(u8, op.sequence, '/', 1)) {
-        //    std.log.warn("Operation with sequence {s} contains reserved character '/'; Skipping...", .{ op.sequence });
-        //    continue;
-        //}
-        try list.append(allocator, op);
+    if(operations.len == 0) return null;
+
+    var out_buffer: [1024]u8 = undefined;
+    var in_buffer: [1024]u8 = undefined;
+
+    const tty = try std.Io.Dir.openFileAbsolute(
+        io,
+        "/dev/tty",
+        .{ .mode = .read_write },
+    );
+    defer tty.close(io);
+
+    var writer_impl = tty.writer(io, &out_buffer);
+    var reader_impl = tty.reader(io, &in_buffer);
+
+    const writer = &writer_impl.interface;
+    const reader = &reader_impl.interface;
+
+    _ = reader;
+
+    if (builtin.os.tag == .windows) {
+        try mibu.enableWindowsVTS(tty.handle);
     }
 
-    const ops = try list.toOwnedSlice(allocator);
-    defer allocator.free(ops);
+    var raw_term = try mibu.term.enableRawMode(tty.handle);
+    defer raw_term.disableRawMode() catch log.err("Failed to disable raw mode", .{});
 
-    list.deinit(allocator);
+    defer writer.flush() catch {};
 
-    if(ops.len == 0) return null;
+    // Bracketed paste
+    if(!(try mibu.events.queryModeWithTimeout(io, tty, writer, 2004, 200)).supported())
+        return error.TerminalNotSupported;
 
-    var buffer: [1024]u8 = undefined; 
+    try mibu.term.enableBracketedPaste(writer);
+    defer mibu.term.disableBracketedPaste(writer) catch log.err("Failed to disable bracketed paste", .{});
+
+
+    // In-band resize paste
+    if(!(try mibu.events.queryModeWithTimeout(io, tty, writer, 2048, 200)).supported())
+        return error.TerminalNotSupported;
+
+    try mibu.term.enableInBandResize(writer);
+    defer mibu.term.disableInBandResize(writer) catch log.err("Failed to disable in-band resize", .{});
+
+    // In-band resize paste
+    if(!(try mibu.events.queryModeWithTimeout(io, tty, writer, 2026, 200)).supported())
+        return error.TerminalNotSupported;
+
+    try writer.print("{s}", .{mibu.utils.enable_mouse_tracking});
+    defer writer.print("{s}", .{mibu.utils.disable_mouse_tracking}) catch log.err("Failed to disable mouse tracking", .{});
     
-    var tty = try vaxis.Tty.init(io, &buffer);
-    defer tty.deinit();
+    const supports_kitty = try mibu.events.supportsKittyKeyboardWithTimeout(io, tty, writer, 1000);
+    if (supports_kitty) try mibu.term.pushKittyKeyboard(writer, .{ .disambiguate = true, .report_events = true });
+    defer if (supports_kitty) mibu.term.popKittyKeyboard(writer) catch {};
 
-    const writer = tty.writer();
-
-    var vx = try vaxis.init(io, allocator, environ_map, .{
-        .kitty_keyboard_flags = .{ .report_events = true },
-    });
-    defer vx.deinit(allocator, writer);
-
-    vx.setPasteAllocator(allocator);
-    try vx.setBracketedPaste(writer, true);
-    
-    var loop: vaxis.Loop(common.Event) = .init(io, &tty, &vx);
-
-    try loop.start();
-    defer loop.stop();
-
-    try vx.enterAltScreen(writer);
-
-    try vx.setMouseMode(writer, true);
-
-    try writer.flush();
-    
-    try vx.queryTerminal(writer, .fromSeconds(1));
-    
-    try loop.installResizeHandler();
-    defer loop.uninstallResizeHandler();
 
     var model: Model(T) = .{
-        .text_input = .init(allocator),
         .state = .operation,
-        .operations = ops,
-        .matches = try allocator.alloc(usize, ops.len),
+        .operations = operations,
+        .buffer = try .init(allocator),
+        .matches = try allocator.alloc(usize, operations.len),
         .match_count = 0,
         .selection = 0,
+        .pasting = false,
         .title = "ergo-ops",
-        .subtitle = "demo"
+        .context = "demo",
     };
 
-    defer model.text_input.deinit();
+    defer model.buffer.deinit(allocator);
     defer allocator.free(model.matches);
 
+    var first_draw = true;
+
+    try writer.print("\n", .{ });
+    try writer.flush();
+
+    try mibu.cursor.goUp(writer, 1);
+    try mibu.cursor.save(writer);
+    
     while(true) {
-        const event = try loop.tryEvent();
-        if(event == null) continue; // Without new events it's not worth redrawing
-       
-        const os = model.state;
-        switch(event.?) {
-            .winsize => |ws| try vx.resize(allocator, tty.writer(), ws),
-            else => {
-                defer if(event.? == .paste) vx.pasteAllocator().?.free(event.?.paste);
-
-                model.state = try handleEvent(T, allocator, &model, event.?);
-            }
-        }
-
-        if(@as(std.meta.Tag(State(T)), model.state) != @as(std.meta.Tag(State(T)), os)) {
-            switch(model.state) {
+        const next = try mibu.events.nextWithTimeout(io, tty, 50); //50 ms
+        if(next == .timeout and !first_draw) continue;
+ 
+        first_draw = false;
+        const new_state = try handleEvent(T, &model, next, allocator);
+        if(@as(std.meta.Tag(State(T)), model.state) != @as(std.meta.Tag(State(T)), new_state)) {
+            switch(new_state) {
                 .operation => {
-                    model.text_input.clearAndFree();
+                    try model.buffer.reset(allocator);
                 },
                 .argument => {
-                    model.text_input.clearAndFree();
+                    try model.buffer.reset(allocator);
                 },
                 .exit => |v| return v
             }
         }
 
-        switch(model.state) {
-            .operation => blk: {
-                if(model.text_input.buf.realLength() == 0) {
-                    model.match_count = model.matches.len;
-                    for(0..model.match_count) |i| model.matches[i] = i;
-                    break :blk;
-                }
+        model.state = new_state;
 
-                var count: usize = 0;
-                for(model.operations, 0..) |op, i| {
-                    if(!std.mem.startsWith(u8, op.sequence, model.text_input.buf.firstHalf()))
-                        continue;
-
-                    model.matches[count] = i;
-                    count += 1;
-                }
-
-                model.match_count = count;
-
-            },
-            else => { }
-        }
-
-        const win = vx.window();
-
-        win.clear();
-
-        draw(T, win, &model);
+        const size = try mibu.term.getSize(tty.handle);
+        try draw(T, &model, writer, size);
         
-        try vx.render(writer);
         try writer.flush();
     }
 
@@ -184,22 +171,21 @@ pub fn query(comptime T: type,
 }
 
 
-fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T), event: common.Event) !State(T) {
-    _ = allocator;
+fn handleEvent(comptime T: type, model: *Model(T), event: mibu.events.Event, allocator: std.mem.Allocator) !State(T) {
     switch(event) {
-        .key_press => |key| press: {
-            if(key.matches(vaxis.Key.escape, .{ }))
+        .key => |key| key: {
+            if(key.event == .release) break :key;
+
+            if(key.code == .esc)
                 if(model.state == .operation)
                     return .{ .exit = null }
                 else return .operation;
-
+            
             switch(model.state) {
                 .operation => {
+                    try handleTextEvent(T, model, event, true, allocator);
 
-                    try handleTextEvent(&model.text_input, event, true);
-
-
-                    const buffer = model.text_input.buf.firstHalf();
+                    const buffer = model.buffer.buffer[0..model.buffer.cursor];
 
                     for(model.operations, 0..) |*operation, i| {
 
@@ -211,12 +197,14 @@ fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T),
 
                         return .{ .argument = i };
                     }
+
                 },
                 .argument => |index| {
-                    if(!key.matches(vaxis.Key.enter, .{ })) {
-                        try handleTextEvent(&model.text_input, event, false);
-                        break: press;
+                    if(key.code != .enter) {
+                        try handleTextEvent(T, model, event, false, allocator);
+                        break: key;
                     }
+
                     const op = model.operations[index];
 
                     if(op.argument == .optional) 
@@ -224,242 +212,106 @@ fn handleEvent(comptime T: type, allocator: std.mem.Allocator, model: *Model(T),
                             .exit = .{
                                 .index = index,
                                 .userdata = op.userdata,
-                                .argument = if(model.text_input.buf.realLength() > 0) try model.text_input.toOwnedSlice() else null
+                                .argument = if(model.buffer.length() > 0) try model.buffer.toOwnedSlice(allocator) else null
                             }
                         };
 
-                    if(model.text_input.buf.realLength() > 0)
+                    if(model.buffer.length() > 0)
                         return .{
                             .exit = .{
                                 .index = index,
                                 .userdata = op.userdata,
-                                .argument = try model.text_input.toOwnedSlice()
+                                .argument = try model.buffer.toOwnedSlice(allocator)
                             }
                         };
                 },
+
                 else => unreachable
             }
         },
-        .paste => try handleTextEvent(&model.text_input, event, model.state == .operation),
-        else => { },
+
+        .paste_start => model.pasting = true,
+        .paste_end => model.pasting = false,
+        else => { }
     }
 
     return model.state;
 }
 
-fn draw(comptime T: type, window: vaxis.Window, model: *Model(T)) void {
-    
-    const header_window = window.child(.{
-        .height = 1,
-        .width = window.width,
-    });
- 
-    const prompt_window = window.child(.{
-        .height = 1,
-        .width = window.width,
-        .y_off = 1,
-    });
-
-    
-    drawHeader(T, model, header_window);
-    drawAioPrompt(T, model, prompt_window);
-}
-
-fn handleTextEvent(text_input: *vaxis.widgets.TextInput, event: common.Event, oneshot: bool) !void {
-    const bad_modifiers: vaxis.Key.Modifiers = .{
-        .alt = true,
-        .ctrl = true,
-        .super = true,
-        .hyper = true,
-        .meta = true, 
-    };
+fn handleTextEvent(comptime T: type, model: *Model(T), event: mibu.events.Event, oneshot: bool, allocator: std.mem.Allocator) !void {
 
     switch(event) {
-        .key_press => |key| {
-            if(key.matches(vaxis.Key.backspace, .{ .ctrl = true })
-                or (oneshot and key.matches(vaxis.Key.backspace, .{ }))) {
-                text_input.clearAndFree();
+        .key => |key| { 
+            if(oneshot and model.pasting) return;
+            if((key.code == .backspace and key.mods.ctrl)
+                or (oneshot and key.code == .backspace)) {
+                
+                try model.buffer.reset(allocator);
                 return;
             }
 
-            if(@backingInt(key.mods) & @backingInt(bad_modifiers) > 0)
+            if(key.mods.alt or key.mods.ctrl or key.mods.super or key.mods.hyper or key.mods.meta)
                 return;
             
-            if(oneshot and key.text == null)
+            if(oneshot and key.code != .char)
                 return;
 
-            try text_input.update(.{ .key_press = key });
+            switch(key.code) {
+                .left => model.buffer.moveLeft(1),
+                .right => model.buffer.moveRight(1),
+                .home => model.buffer.moveTo(0),
+                .end => model.buffer.moveTo(model.buffer.length()),
+                .backspace => model.buffer.removeBefore(),
+                .delete => model.buffer.removeNext(),
+                .char => |char| {
+                    var buf: [4]u8 = undefined;
+                    const len = try std.unicode.utf8Encode(char, &buf);
+                    for(buf[0..len]) |u| {
+                        try model.buffer.add(allocator, u);
+                    }
+
+                },
+                else => { }
+            }
         },
-        .paste => |text| if (!oneshot) try text_input.insertSliceAtCursor(text),
         else => { }
     }
 }
 
-fn drawHeader(comptime T: type, model: *Model(T), window: vaxis.Window) void {
-    const style: vaxis.Style = .{
-                    //.ul = .{ .index = 11 },
-                    //.ul_style = .single
-                    .fg = .{ .index = 242 }
-                };
+fn draw(comptime T: type, model: *Model(T), writer: *Io.Writer, size: mibu.term.TermSize) !void {
 
+   try mibu.cursor.restore(writer);
+   try drawHeader(T, model, writer, size); 
 
-    const cell: vaxis.Cell = .{ .char = .{ .grapheme = "─", .width = 1 }, .style = style };
-    window.fill(cell);
+   try mibu.cursor.restore(writer);
+   try mibu.cursor.goDown(writer, 1);
+    try mibu.clear.screenFromCursor(writer);
+        
+        try writer.print("{s}", .{ model.buffer.buffer[0..model.buffer.cursor] });
+        try writer.print("{s}", .{ model.buffer.buffer[model.buffer.cursor+model.buffer.gap..]});
+        try mibu.cursor.restore(writer);
+        try mibu.cursor.goDown(writer, 1);
+        if(model.buffer.cursor > 0)
+            try mibu.cursor.goRight(writer, model.buffer.cursor);
+}
+
+fn drawHeader(comptime T: type, model: *Model(T), writer: *Io.Writer, size: mibu.term.TermSize) !void {
+    try mibu.color.fg256(writer, @enumFromInt(242));
+
+    for(0..size.width) |_| {
+        try writer.print("─", .{ });
+    }
 
     if(model.title == null) return;
+    try mibu.cursor.restore(writer);
+    try mibu.cursor.goRight(writer, 2);
+    try mibu.color.fgDefault(writer);
+    try writer.print(" {s} ", .{ model.title.? });
 
-    const r = window.print(&.{
-        .{ .text = " ", },
-        .{ .text = model.title.? },
-    }, .{ });
+    if(model.context == null) return;
 
-    if(model.subtitle == null) return;
-    
-    _ = window.print(&.{
-        .{ .text = " \u{2022} ", .style = style },
-        .{ .text = model.subtitle.? },
-        .{ .text = " ", }
-    }, .{ .col_offset = r.col});
-}
-
-fn drawAioPrompt(comptime T: type, model: *Model(T), window: vaxis.Window) void {
-    const prefix = switch(model.state) {
-        .operation => " \u{f105} ",
-        .argument => |index| if(model.operations[index].argument == .optional) " ~ " else " \u{f105} ",
-        else => unreachable
-    };
-
-    const main_color: vaxis.Color = switch(model.state) {
-        .operation => .{ .index = 117 },
-        .argument => .{ .index = 204 },
-        else => unreachable
-    };
-    
-    const prefix_length = blk: {
-        var counter: u16 = 0;
-        var iter = vaxis.unicode.graphemeIterator(prefix);
-        while (iter.next()) |_| : (counter += 1) { }
-        break :blk counter;
-    };
-
-    const prefix_win = window.child(.{
-        .width = prefix_length,
-    });
-
-    const context_win = window.child(.{
-        .width = window.width / 4,
-        .x_off = window.width - (window.width / 4)
-    });
-    const input_win = window.child(.{
-        .width = window.width -| prefix_length -| (window.width / 4),
-        .x_off = prefix_length
-    });
-
-    
-
-    _ = prefix_win.print(&.{
-        .{ .text = prefix, .style = .{ .fg = main_color } }
-    }, .{ });
-
-    if(model.text_input.buf.realLength() == 0) {
-        const placeholder = switch(model.state) {
-            .operation => "...",
-            .argument => |index| if(model.operations[index].argument == .optional) "optional argument" else "argument",
-            else => unreachable
-        };
-
-        _ = input_win.print(&.{
-            .{ .text = placeholder, .style = .{ .fg = .{ .index = 242 } } }
-        }, .{ });
-
-        input_win.showCursor(0, 0);
-    } else {
-        const style: vaxis.Style = switch(model.state) {
-            else => .{ },
-            .operation => blk: {
-                var valid: bool = model.text_input.buf.realLength() == 0;
-                for(model.operations) |op| {
-                if(!std.mem.startsWith(u8, op.sequence, model.text_input.buf.firstHalf()))
-                        continue;
-
-                    valid = true;
-                    break;
-                }
-
-                break :blk if(valid) .{ } else .{
-                    .ul = .{ .index = 1 },
-                    .ul_style = .curly,
-                };
-            }
-        };
-
-        model.text_input.drawWithStyle(input_win, style);
-    }
-
-    switch(model.state) {
-        .operation => {
-            var offset: u16 = 0;
-            for(0..model.match_count) |i| {
-                const op = model.operations[model.matches[i]];
-
-                const style: vaxis.Style = .{
-                    //.ul = .{ .index = 11 },
-                    //.ul_style = .single
-                    .fg = .{ .index = 242 }
-                };
-
-                const r = context_win.print(&.{
-                    .{ .text = op.sequence, .style = style }
-                }, .{ .col_offset = offset, .wrap = .none });
-                offset = r.col + 1;
-            }
-        },
-        .argument => |index| blk: {
-
-            const style: vaxis.Style = .{
-                    //.ul = .{ .index = 11 },
-                    //.ul_style = .single
-                    .fg = .{ .index = 242 }
-                };
-
-            const op = model.operations[index];
-            const r = context_win.print(&.{
-                //.{ .text = "\u{f4b5} " },
-                .{ .text = op.sequence, .style = style }
-            }, .{ });
-
-            if(op.description == null)
-                break :blk;
-        
-            const offset = r.col + 3; // space + dot + space
-            
-
-            const remaining_width = context_win.width -| offset;
-            if(remaining_width == 0)
-                break :blk;
-
-            const description_length = cnt: {
-                var counter: u16 = 0;
-                var iter = vaxis.unicode.graphemeIterator(op.description.?);
-                while (iter.next()) |_| : (counter += 1) { }
-                break :cnt counter;
-            };
-       
-            if(description_length <= remaining_width)
-                _ = context_win.print(&.{
-                    .{ .text = "\u{2022} ", .style = style },
-                    .{ .text = op.description.?, .style = style}
-                }, .{ .col_offset = offset - 2 })
-            else if(remaining_width >= 3) {
-                _ = context_win.print(&.{
-                    .{ .text = op.description.?, .style = style }
-                }, .{ .col_offset = offset });
-                _ = context_win.print(&.{
-                    .{ .text = "\u{2022} ", .style = style, },
-                    .{ .text = "..", .style = style }
-                }, .{ .col_offset = offset - 2 + remaining_width - 2});
-            }
-        },
-        else => { }
-    }
+    try mibu.color.fg256(writer, @enumFromInt(242));
+    try writer.print("\u{2022}", .{});
+    try mibu.color.fgDefault(writer);
+    try writer.print(" {s} ", .{ model.context.? });
 }

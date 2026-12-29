@@ -3,7 +3,7 @@
     .version = "0.0.1",
     .fingerprint = 0xbe9ba553fdf83a8c, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
-  
+
     .dependencies = .{
         .toml = .{
             .url = "git+https://github.com/sam701/zig-toml?ref=zig-0.17#4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd",
@@ -16,6 +16,10 @@
         .vaxis = .{
             .url = "git+https://github.com/rockorager/libvaxis.git#f1fed1a204f6f649cfca331728661f669532521d",
             .hash = "vaxis-0.6.0-BWNV_ERmEwCQg6lDnKUXL9r2bbaMITn2MyLXVRbwXnY1",
+        },
+        .mibu = .{
+            .url = "git+https://github.com/RogueBit2002/mibu#3b34a481cfa3267bd7f8cb5da13a9aee65d8f398",
+            .hash = "mibu-0.0.1-dev-Ddr1rqw9AQBpa4hBHAleSFMFg0L5LSxBi1qvHtfmJUq1",
         },
     },
     .paths = .{
