@@ -1,6 +1,5 @@
 const std = @import("std");
 const clap = @import("clap");
-//const toml = @import("toml");
 
 const Io = std.Io;
 
@@ -12,9 +11,7 @@ pub const std_options: std.Options = .{
     .log_level = .debug,
 };
 
-
 pub fn main(init: std.process.Init) !void {
-
     const allocator = init.gpa;
     const io = init.io;
 
@@ -22,7 +19,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .userdata = 0, .sequence = "app", .description = "Run fsel", .argument = .optional },
         .{ .userdata = 1, .sequence = "gg", .description = "Web search", .argument = .required },
         .{ .userdata = 2, .sequence = "c" }
-    });
+    }, null, "\u{f0907}", null);
 
     defer if(result) |r| r.deinit(allocator);
     if(result == null) return;

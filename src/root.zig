@@ -6,7 +6,7 @@ const mibu = @import("mibu");
 
 const log = std.log.scoped(.ergo_ops);
 
-const GapBuffer = @import("gap-buffer.zig");
+const GapBuffer = @import("gap_buffer.zig");
 
 pub fn Operation(comptime T: type) type {
     return struct {
@@ -60,8 +60,12 @@ fn State(comptime T: type) type {
 pub fn query(comptime T: type,
     allocator: std.mem.Allocator,
     io: std.Io,
-    operations: []const Operation(T)) !?Result(T) {
+    operations: []const Operation(T),
+    config: ?void,
+    title: ?[]const u8,
+    context: ?[]const u8) !?Result(T) {
 
+    _ = config;
     if(operations.len == 0) return null;
 
     var out_buffer: [1024]u8 = undefined;
@@ -106,7 +110,7 @@ pub fn query(comptime T: type,
     try mibu.term.enableInBandResize(writer);
     defer mibu.term.disableInBandResize(writer) catch log.err("Failed to disable in-band resize", .{});
 
-    // In-band resize paste
+    // Synchronized output
     if(!(try mibu.events.queryModeWithTimeout(io, tty, writer, 2026, 200)).supported())
         return error.TerminalNotSupported;
 
@@ -126,26 +130,32 @@ pub fn query(comptime T: type,
         .match_count = 0,
         .selection = 0,
         .pasting = false,
-        .title = "ergo-ops",
-        .context = "demo",
+        .title = title,
+        .context = context,
     };
+
 
     defer model.buffer.deinit(allocator);
     defer allocator.free(model.matches);
 
-    var first_draw = true;
-
+    try mibu.term.beginSynchronizedUpdate(writer);
     try writer.print("\n", .{ });
-    try writer.flush();
-
+    defer {
+        writer.print("\n\r", .{ }) catch { };
+        writer.flush() catch { };
+    }
     try mibu.cursor.goUp(writer, 1);
     try mibu.cursor.save(writer);
-    
+   
+    try mibu.term.endSynchronizedUpdate(writer);
+   
+    try writer.flush();
+    try draw(T, &model, writer, try mibu.term.getSize(tty.handle));
+
     while(true) {
-        const next = try mibu.events.nextWithTimeout(io, tty, 50); //50 ms
-        if(next == .timeout and !first_draw) continue;
+        const next = try mibu.events.nextWithTimeout(io, tty, 200); //50 ms
+        if(next == .timeout) continue;
  
-        first_draw = false;
         const new_state = try handleEvent(T, &model, next, allocator);
         if(@as(std.meta.Tag(State(T)), model.state) != @as(std.meta.Tag(State(T)), new_state)) {
             switch(new_state) {
@@ -163,8 +173,6 @@ pub fn query(comptime T: type,
 
         const size = try mibu.term.getSize(tty.handle);
         try draw(T, &model, writer, size);
-        
-        try writer.flush();
     }
 
     return null;
@@ -280,19 +288,13 @@ fn handleTextEvent(comptime T: type, model: *Model(T), event: mibu.events.Event,
 
 fn draw(comptime T: type, model: *Model(T), writer: *Io.Writer, size: mibu.term.TermSize) !void {
 
+    defer writer.flush() catch { };
    try mibu.cursor.restore(writer);
-   try drawHeader(T, model, writer, size); 
+   try mibu.term.beginSynchronizedUpdate(writer);
+   defer mibu.term.endSynchronizedUpdate(writer) catch {};
 
-   try mibu.cursor.restore(writer);
-   try mibu.cursor.goDown(writer, 1);
-    try mibu.clear.screenFromCursor(writer);
-        
-        try writer.print("{s}", .{ model.buffer.buffer[0..model.buffer.cursor] });
-        try writer.print("{s}", .{ model.buffer.buffer[model.buffer.cursor+model.buffer.gap..]});
-        try mibu.cursor.restore(writer);
-        try mibu.cursor.goDown(writer, 1);
-        if(model.buffer.cursor > 0)
-            try mibu.cursor.goRight(writer, model.buffer.cursor);
+   try drawHeader(T, model, writer, size); 
+    try drawPrompt(T, model, writer);
 }
 
 fn drawHeader(comptime T: type, model: *Model(T), writer: *Io.Writer, size: mibu.term.TermSize) !void {
@@ -314,4 +316,34 @@ fn drawHeader(comptime T: type, model: *Model(T), writer: *Io.Writer, size: mibu
     try writer.print("\u{2022}", .{});
     try mibu.color.fgDefault(writer);
     try writer.print(" {s} ", .{ model.context.? });
+}
+
+fn drawPrompt(comptime T: type, model: *Model(T), writer: *Io.Writer) !void {
+    try mibu.cursor.restore(writer);
+    try mibu.cursor.goDown(writer, 1);
+    try mibu.clear.screenFromCursor(writer);
+    
+    const prefix_color: mibu.color.Color = switch(model.state) {
+        .operation => @enumFromInt(117),
+        .argument => @enumFromInt(204),
+        else => unreachable,
+    };
+
+    const prefix: []const u8 = switch(model.state) {
+        .operation => " \u{f105} ",
+        .argument => |index| if(model.operations[index].argument == .optional) " ~ " else " \u{f105} ",
+        else => unreachable,
+    };
+    
+    try mibu.color.fg256(writer, prefix_color);
+    try writer.print("{s}", .{ prefix });
+    try mibu.color.fgDefault(writer);
+    try writer.print("{s}", .{ model.buffer.buffer[0..model.buffer.cursor] });
+    try writer.print("{s}", .{ model.buffer.buffer[model.buffer.cursor+model.buffer.gap..]});
+
+    if(model.buffer.cursor == model.buffer.length())
+        return;
+
+    try mibu.cursor.goLeft(writer, model.buffer.length() - model.buffer.cursor);
+
 }
