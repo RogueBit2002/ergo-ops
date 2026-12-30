@@ -13,10 +13,6 @@
             .url = "git+https://github.com/Hejsil/zig-clap?ref=0.13.0#16536116d63546662a96e7b8d6111334704206dc",
             .hash = "clap-0.13.0-oBajB4XpAQDFFwkiIozDJLhwuw9fNbXmKCDt9auWzzWr",
         },
-        .vaxis = .{
-            .url = "git+https://github.com/rockorager/libvaxis.git#f1fed1a204f6f649cfca331728661f669532521d",
-            .hash = "vaxis-0.6.0-BWNV_ERmEwCQg6lDnKUXL9r2bbaMITn2MyLXVRbwXnY1",
-        },
         .mibu = .{
             .url = "git+https://github.com/RogueBit2002/mibu#3b34a481cfa3267bd7f8cb5da13a9aee65d8f398",
             .hash = "mibu-0.0.1-dev-Ddr1rqw9AQBpa4hBHAleSFMFg0L5LSxBi1qvHtfmJUq1",
