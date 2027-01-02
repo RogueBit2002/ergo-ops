@@ -19,10 +19,10 @@ pub fn main(init: std.process.Init) !void {
         .{ .userdata = 0, .sequence = "app", .description = "Run fsel", .argument = .optional },
         .{ .userdata = 1, .sequence = "gg", .description = "Web search", .argument = .required },
         .{ .userdata = 2, .sequence = "c" }
-    }, null, "\u{f0907}", null);
+    }, null, "ergo-ops", "test");
 
     defer if(result) |r| r.deinit(allocator);
     if(result == null) return;
 
-    std.debug.print("{}\n", .{ result.? });
+    std.debug.print("{}", .{ result.? });
 }
